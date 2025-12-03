@@ -1,0 +1,442 @@
+---
+title: Deprivation Score Calculation Exploration
+toc: true
+---
+
+This is a quick demo of mapping and recoding health inequality data to support a query from a HSMA. 
+
+To rerun the full code yourself, you will need to download the file LSOA_IMD2025_OSGB1936_-8580071282870403721.gpkg fom the Ministry of Housing, Communities and Local Government Geo Portal. This can be found here: <https://communitiesopendata-communities.hub.arcgis.com/datasets/4da63019f25546aa92a922a5ea682950_0>
+
+:::{.callout-note}
+Notice an issue? A big logical fallacy? Please let me know by raising an issue!
+:::
+
+# Imports
+
+```{python}
+import geopandas
+import random
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mtick
+```
+
+# Importing and filtering the LSOA data
+
+```{python}
+lsoa_df = geopandas.read_file("data/Lower_layer_Super_Output_Areas_December_2021_Boundaries_EW_BSC_V4_-4299016806856585929.geojson")
+```
+
+```{python}
+lsoa_df.head()
+```
+
+Plot the LSOA data.
+
+```{python}
+lsoa_df.plot()
+```
+
+## Filter
+
+```{python}
+devon_cornwall_lsoas = lsoa_df[lsoa_df["LSOA21NM"].str.contains("Devon|Cornwall|Exeter|South Hams|Teignbridge|Torridge|West Devon|Plymouth|Torbay|Scilly")]
+```
+
+```{python}
+devon_cornwall_lsoas.plot()
+```
+
+# Make a dummy referrals dataframe
+
+For the purposes of this exercise, I don't have a real referrals dataframe to work with - so I'll just create one that randomly adds 
+
+First, I'll just make a dataframe that contains one row per LSOA in Devon and Cornwall. 
+
+```{python}
+unique_lsoas_devon_cornwall = devon_cornwall_lsoas[["LSOA21CD"]].drop_duplicates().reset_index(drop=True).copy()
+unique_lsoas_devon_cornwall.head()
+```
+
+I then add a new column with a random number between 0 and 50 to represent the referrals received over the last 5 years. 
+
+```{python}
+random.seed(42)
+referrals = unique_lsoas_devon_cornwall.copy()
+referrals["referrals_5_yr"] = [random.randint(0, 50) for x in range(len(referrals))]
+referrals 
+```
+
+(note we don't actually use this later on as we didn't end up relating referrals - but we might return to this in a future expansion of this script, so I've left the code in, and we reuse the df of unique LSOAs later too)
+
+# Bring in LSOA census deprivation data
+
+The data was downloaded from https://www.ons.gov.uk/datasets/TS011/editions/2021/versions/6/filter-outputs/fb2bb9c2-b00d-4837-84ac-c853075e361a#get-data
+
+At this link you can change the grouping level you want to download this data at (e.g. LSOA, MSOA, Local Authority)
+
+```{python}
+deprivation = pd.read_csv("data/TS011-2021-6-filtered-2025-12-03T10_05_32Z.csv")
+
+deprivation.head()
+```
+
+## Limit this dataset to our LSOAs
+
+```{python}
+deprivation_devon_cornwall = deprivation[deprivation["Lower layer Super Output Areas Code"].isin(unique_lsoas_devon_cornwall["LSOA21CD"].unique())]
+
+deprivation_devon_cornwall.head()
+```
+
+We're going to turn this into a 'wide' dataframe, with one column per household deprivation category. 
+
+Within this we can then switch to percentages of houses affected within each LSOA rather than using the raw counts. This avoids issues with variation in LSOA size, which can be quite significant. 
+
+```{python}
+deprivation_devon_cornwall_wide = deprivation_devon_cornwall.drop(columns=["Household deprivation (6 categories) Code"]).pivot(index=["Lower layer Super Output Areas Code", "Lower layer Super Output Areas"], columns="Household deprivation (6 categories)", values="Observation")
+
+deprivation_devon_cornwall_wide.head()
+```
+
+We'll calculate two sets of percentages for each:
+    - the percentage of households deprived in a given number of dimensions
+    - the percentage of households deprived in a given number of dimensions *or more*
+
+```{python}
+# Count the total number of households, including those not deprived in any dimension. 
+deprivation_devon_cornwall_wide["total_households"] = deprivation_devon_cornwall_wide.sum(axis=1)
+
+deprivation_devon_cornwall_wide = deprivation_devon_cornwall_wide.reset_index()
+
+# Calculate percentages deprived in each dimension
+deprivation_devon_cornwall_wide["percentage_deprived_in_1_dimension"] = deprivation_devon_cornwall_wide["Household is deprived in one dimension"] / deprivation_devon_cornwall_wide["total_households"]
+
+deprivation_devon_cornwall_wide["percentage_deprived_in_2_dimensions"] = deprivation_devon_cornwall_wide["Household is deprived in two dimensions"] / deprivation_devon_cornwall_wide["total_households"]
+
+deprivation_devon_cornwall_wide["percentage_deprived_in_3_dimensions"] = deprivation_devon_cornwall_wide["Household is deprived in three dimensions"] / deprivation_devon_cornwall_wide["total_households"]
+
+deprivation_devon_cornwall_wide["percentage_deprived_in_4_dimensions"] = deprivation_devon_cornwall_wide["Household is deprived in four dimensions"] / deprivation_devon_cornwall_wide["total_households"]
+
+# Calculate cumulative percentages deprived in each dimension
+deprivation_devon_cornwall_wide["percentage_deprived_in_1_dimension_or_more"] = (deprivation_devon_cornwall_wide["Household is deprived in one dimension"] + deprivation_devon_cornwall_wide["Household is deprived in two dimensions"] + deprivation_devon_cornwall_wide["Household is deprived in three dimensions"] + deprivation_devon_cornwall_wide["Household is deprived in four dimensions"]) / deprivation_devon_cornwall_wide["total_households"]
+
+deprivation_devon_cornwall_wide["percentage_deprived_in_2_dimensions_or_more"] = (deprivation_devon_cornwall_wide["Household is deprived in two dimensions"] + deprivation_devon_cornwall_wide["Household is deprived in three dimensions"] + deprivation_devon_cornwall_wide["Household is deprived in four dimensions"]) / deprivation_devon_cornwall_wide["total_households"]
+
+deprivation_devon_cornwall_wide["percentage_deprived_in_3_dimensions_or_more"] = (deprivation_devon_cornwall_wide["Household is deprived in three dimensions"] + deprivation_devon_cornwall_wide["Household is deprived in four dimensions"]) / deprivation_devon_cornwall_wide["total_households"]
+
+# Don't need to do four dimensions again as we already did it above
+
+deprivation_devon_cornwall_wide.head()
+```
+
+# Join up dataframes
+
+Let's now add our referrals and our deprivation data into our geodataframe so we can plot those figures.
+
+```{python}
+referral_gdf = pd.merge(
+    left=devon_cornwall_lsoas,
+    right=referrals,
+    left_on="LSOA21CD",
+    right_on="LSOA21CD",
+    how="right"
+)
+```
+
+Let's take a quick look at the referral figures (remembering they are just random). 
+
+```{python}
+referral_gdf.plot("referrals_5_yr", legend=True, edgecolor="black", linewidth=0.1, cmap="Blues")
+```
+
+```{python}
+full_gdf = pd.merge(
+    left=referral_gdf,
+    right=deprivation_devon_cornwall_wide,
+    left_on="LSOA21CD",
+    right_on="Lower layer Super Output Areas Code",
+    how="right"
+)
+```
+
+Because we want to run a lot of the same code each time here, I've made a function for our plot.
+
+```{python}
+def plot_deprivation(column, title):
+    ax = full_gdf.plot(column, legend=True, edgecolor="black", linewidth=0.1, cmap="Reds")
+    plt.title(title)
+    ax.axis('off')
+    # Access the colorbar and apply a formatter
+    cb = ax.get_figure().axes[-1]   # colorbar axis
+    cb.yaxis.set_major_formatter(mtick.PercentFormatter(xmax=1))
+```
+
+Let's now take a look at our deprivation data. 
+
+## Plots of deprivation in a given number of dimensions
+
+```{python}
+plot_deprivation("percentage_deprived_in_1_dimension", title="% Deprived in 1 Dimension")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_2_dimensions", title="% Deprived in 2 Dimensions")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_3_dimensions", title="% Deprived in 3 Dimensions")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_4_dimensions", title="% Deprived in 4 Dimensions")
+```
+
+## Plots of deprivation in a given number of dimensions *or more*
+
+```{python}
+plot_deprivation("percentage_deprived_in_1_dimension_or_more", title="% Deprived in 1 Dimension or More")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_2_dimensions_or_more", title="% Deprived in 2 Dimensions or More")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_3_dimensions_or_more", title="% Deprived in 3 Dimensions or More")
+```
+
+```{python}
+plot_deprivation("percentage_deprived_in_4_dimensions", title="% Deprived in 4 Dimensions")
+```
+
+
+# Explore a composite score
+
+What was done in the original analysis I was asked to audit was the creation of a composite score. However, it's important to account for the % of affected households - not just the raw counts - to avoid bigger LSOAs appearing 'more deprived'. 
+
+It's also important to think about the point of our calculation at which we want to apply min-max scaling. If we apply it too early, our final summed figures become meaningless. 
+
+So what we'll create a score that weights the percentage of households deprived in a given number of dimensions differently. 
+
+Here we are just considering households deprived in 4 dimensions as contributing 4 times as much to the outcome of our final score. 
+
+```{python}
+full_gdf['deprivation_score_linear'] = (
+    (full_gdf["percentage_deprived_in_1_dimension"] * 1) +
+    (full_gdf["percentage_deprived_in_2_dimensions"] * 2) +
+    (full_gdf["percentage_deprived_in_3_dimensions"] * 3) +
+    (full_gdf["percentage_deprived_in_4_dimensions"] * 4)
+)
+```
+
+We can plot this new score.
+
+```{python}
+ax = full_gdf.plot("deprivation_score_linear", legend=True, edgecolor='black', linewidth=0.1, cmap="Reds")
+plt.title("Composite Deprivation Score - Linear")
+ax.axis('off')
+```
+
+It's helpful for understanding to then convert this to a figure between 0 and 1, as done in the original analysis. 
+
+```{python}
+min_score = full_gdf['deprivation_score_linear'].min()
+max_score = full_gdf['deprivation_score_linear'].max()
+full_gdf['deprivation_score_linear_0_1'] = (
+        (full_gdf['deprivation_score_linear'] - min_score) / (max_score - min_score)
+    )
+```
+
+Let's now plot this. 
+
+```{python}
+ax = full_gdf.plot("deprivation_score_linear_0_1", legend=True, edgecolor='black', linewidth=0.1, cmap="Reds")
+plt.title("Composite Deprivation Score - Linear - Normalized")
+ax.axis('off')
+```
+
+## Add quantiles 
+
+The original analysis split this into 5 groups - so we'll do this here too.
+
+```{python}
+full_gdf['deprivation_group_linear'] = pd.qcut(
+    full_gdf['deprivation_score_linear_0_1'],
+    q=5,
+    labels=[f'Group {i}' for i in range(1, 6)]
+)
+```
+
+Let's now view a sample of the data to check that it's worked as expected (i.e. higher score, lower group)
+
+```{python}
+random.seed(42)
+full_gdf[['LSOA21NM', 'deprivation_score_linear_0_1', 'deprivation_group_linear']].sample(20)
+```
+
+Let's also check we have about the same number of LSOAs in each category. 
+
+```{python}
+full_gdf['deprivation_group_linear'].value_counts()
+```
+
+Finally, let's plot this.
+
+```{python}
+ax = full_gdf.plot("deprivation_group_linear", legend=True, cmap="Reds", edgecolor='black', linewidth=0.1)
+plt.title("Composite Deprivation Score - Linear - Grouped (1 least deprived, 5 most deprived)")
+ax.axis('off')
+```
+
+We know that Northern parts of Devon, Plymouth, Torbay and Cornwall are generally more deprived, so this intuitively feels correct. 
+
+
+# Repeat this section with an exponential score
+
+As we are determining the importance of each score ourselves, we could argue that a household deprived in 4 dimensions should contribute significantly more to the final score. While our linear approach above did give it more weight, the approach below weights it even more heavily. 
+
+```{python}
+full_gdf['deprivation_score_exponential'] = (
+    (full_gdf["percentage_deprived_in_1_dimension"] * 1) +
+    (full_gdf["percentage_deprived_in_2_dimensions"] * 4) +
+    (full_gdf["percentage_deprived_in_3_dimensions"] * 9) +
+    (full_gdf["percentage_deprived_in_4_dimensions"] * 16)
+)
+
+min_score_exp = full_gdf['deprivation_score_exponential'].min()
+max_score_exp = full_gdf['deprivation_score_exponential'].max()
+
+full_gdf['deprivation_score_exponential_0_1'] = (
+        (full_gdf['deprivation_score_exponential'] - min_score_exp) / (max_score_exp - min_score_exp)
+    )
+```
+
+Let's plot this normalized score.
+
+```{python}
+ax = full_gdf.plot("deprivation_score_exponential_0_1", legend=True, edgecolor='black', linewidth=0.1, cmap="Reds")
+plt.title("Composite Deprivation Score - Exponential - Normalized")
+ax.axis('off')
+```
+
+Once again, let's put these into groups.
+
+```{python}
+full_gdf['deprivation_group_exponential'] = pd.qcut(
+    full_gdf['deprivation_score_exponential_0_1'],
+    q=5,
+    labels=[f'Group {i}' for i in range(1, 6)]
+)
+```
+
+```{python}
+random.seed(42)
+full_gdf[['LSOA21NM', 'deprivation_score_linear_0_1', 'deprivation_score_exponential_0_1', 'deprivation_group_linear', 'deprivation_group_exponential']].sample(20)
+```
+
+```{python}
+full_gdf['deprivation_group_exponential'].value_counts()
+```
+
+```{python}
+ax = full_gdf.plot("deprivation_group_exponential", legend=True, cmap="Reds", edgecolor='black', linewidth=0.1)
+plt.title("Composite Deprivation Score - Exponential - Grouped (1 least deprived, 5 most deprived)")
+ax.axis('off')
+```
+
+
+# Comparison with IMD
+
+IMD data updated 2025 figures and using 2021 LSOA boundaries (replacing previous 2019 dataset?) is now available here:
+
+https://communitiesopendata-communities.hub.arcgis.com/datasets/4da63019f25546aa92a922a5ea682950_0/explore?location=52.547976%2C-2.489482%2C7.17
+
+This seems to have only been released at the end of October 2025, replacing the 2019 IMD data (which used the 2011-based LSOA boundaries, which was an issue for a lot of analytical work). 
+
+Note indicators have been changed (55 indicators instead of the 39 used to calculate this previously). 
+
+The benefit of IMD is that there are more indicators and experts have made a decision about how different elements should contribute to the overall weight
+
+```{python}
+imd_2025_df = geopandas.read_file("data/LSOA_IMD2025_OSGB1936_-8580071282870403721.gpkg")
+
+imd_2025_df.head()
+```
+
+
+```{python}
+imd_2025_devon_cornwall = imd_2025_df[imd_2025_df["LSOA21CD"].isin(unique_lsoas_devon_cornwall["LSOA21CD"].unique())]
+```
+
+## Plotting from the decile column
+
+Note here that as high IMD = low deprivation, I've tweaked the title and reversed the colourmap
+
+```{python}
+ax = imd_2025_devon_cornwall.plot("IMDDecil", legend=True, cmap="Reds_r", edgecolor='black', linewidth=0.1)
+plt.title("IMD 2025 - Deciles (1 most deprived, 10 least deprived)")
+ax.axis('off')
+```
+
+## Quintiles - after filtering to region
+
+If you would prefer to keep the grouping, you could do it within the region of interest *if the relative deprivation within the region is most of interest*. 
+
+```{python}
+imd_2025_devon_cornwall['IMD_Group'] = pd.qcut(
+    imd_2025_devon_cornwall['IMDRank'],
+    q=5,
+    labels=[f'Group {i}' for i in range(1, 6)]
+)
+```
+
+Let's see how many fall within each group:
+
+```{python}
+imd_2025_devon_cornwall['IMD_Group'].value_counts()
+```
+
+```{python}
+ax = imd_2025_devon_cornwall.plot("IMD_Group", legend=True, cmap="Reds_r", edgecolor='black', linewidth=0.1)
+plt.title("IMD 2025 - Grouped (1 most deprived, 5 least deprived)  - Grouping After Filtering")
+ax.axis('off')
+```
+
+## Quintiles - before filtering to region
+
+However, it may be more meaningful, depending on your analysis, to calculate the rank ahead of filtering your geodataframe.
+
+This gives us the deprivation in groups with more of a look to the national picture.
+
+```{python}
+imd_2025_df['IMD_Group_v2'] = pd.qcut(
+    imd_2025_df['IMDRank'],
+    q=5,
+    labels=[f'Group {i}' for i in range(1, 6)]
+)
+
+imd_2025_devon_cornwall_v2 = imd_2025_df[imd_2025_df["LSOA21CD"].isin(unique_lsoas_devon_cornwall["LSOA21CD"].unique())]
+```
+
+Let's compare the counts in each group this time.
+
+Let's see how many fall within each group overall:
+
+```{python}
+imd_2025_df['IMD_Group_v2'].value_counts()
+```
+
+And then within our region:
+```{python}
+imd_2025_devon_cornwall_v2['IMD_Group_v2'].value_counts()
+```
+
+```{python}
+ax = imd_2025_devon_cornwall_v2.plot("IMD_Group_v2", legend=True, cmap="Reds_r", edgecolor='black', linewidth=0.1)
+plt.title("IMD 2025 - Grouped (1 most deprived, 5 least deprived) - Grouping Before Filtering")
+ax.axis('off')
+```
+
+
+
